@@ -1,5 +1,67 @@
+use anyhow::Result;
+use bytes::{Buf, BufMut, BytesMut};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+#[cfg(feature = "tokio")]
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{
+        TcpStream,
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+    },
+};
+
+/// Asynchronous TCP transport layer for [`TraceableBifrostMessage`]
+#[cfg(feature = "tokio")]
+pub struct TCPTransport {
+    tcp_reader: OwnedReadHalf,
+    tcp_writer: OwnedWriteHalf,
+}
+
+#[cfg(feature = "tokio")]
+impl TCPTransport {
+    pub fn new(tcp_stream: TcpStream) -> Self {
+        let (tcp_reader, tcp_writer) = tcp_stream.into_split();
+        Self {
+            tcp_reader,
+            tcp_writer,
+        }
+    }
+}
+
+#[cfg(feature = "tokio")]
+impl AsyncBifrostTransport for TCPTransport {
+    async fn send_msg(&mut self, msg: TraceableBifrostMessage) -> Result<()> {
+        // Serialize msg to bytes
+        let mut bytes_buf = BytesMut::new();
+        postcard::to_slice(&msg, &mut bytes_buf)?;
+        // Serialize length of bytes
+        let mut len = BytesMut::with_capacity(4);
+        len.put_u32(u32::try_from(bytes_buf.len())?);
+        // Write serialized data
+        self.tcp_writer.write_all(&len).await?;
+        self.tcp_writer.write_all(&bytes_buf).await?;
+
+        Ok(())
+    }
+
+    async fn receive_msg(&mut self) -> Result<TraceableBifrostMessage> {
+        // Prepare the buffer for the length of the message
+        let mut len_buf = BytesMut::with_capacity(4);
+        // Read the length of the message
+        self.tcp_reader.read_exact(&mut len_buf).await?;
+        // Decode len
+        let len = len_buf.get_u32();
+
+        let mut bytes_buf = BytesMut::with_capacity(usize::try_from(len)?);
+        self.tcp_reader.read_exact(&mut bytes_buf).await?;
+
+        let msg = postcard::from_bytes::<TraceableBifrostMessage>(&bytes_buf)?;
+
+        Ok(msg)
+    }
+}
 
 /// Asynchronous transport layer for sending and receiving [`TraceableBifrostMessage`].
 ///
@@ -25,15 +87,20 @@ pub trait AsyncBifrostTransport {
     ///
     /// A future that completes when the message has been sent. Note that completion does not
     /// guarantee delivery by the receiver.
-    fn send_msg(&mut self, msg: TraceableBifrostMessage) -> impl std::future::Future<Output = ()> + Send;
-    
+    fn send_msg(
+        &mut self,
+        msg: TraceableBifrostMessage,
+    ) -> impl std::future::Future<Output = anyhow::Result<()>> + Send;
+
     /// Receives a message asynchronously.
     ///
     /// # Returns
     ///
     /// A future that yields `Some(msg)` when a message is received, or `None` if the
     /// transport is closed or has disconnected.
-    fn receive_msg(&mut self) -> impl std::future::Future<Output = Option<TraceableBifrostMessage>> + Send;
+    fn receive_msg(
+        &mut self,
+    ) -> impl std::future::Future<Output = anyhow::Result<TraceableBifrostMessage>> + Send;
 }
 
 /// Synchronous, blocking transport layer for sending and receiving [`TraceableBifrostMessage`].
@@ -58,7 +125,7 @@ pub trait BifrostTransport {
     /// This call blocks until the message is sent. Note that this does not guarantee
     /// delivery by the receiver.
     fn send_msg(&mut self, msg: TraceableBifrostMessage);
-    
+
     /// Receives a message synchronously.
     ///
     /// # Returns
