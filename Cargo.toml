@@ -3,6 +3,11 @@ name = "runar-bifrost"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+tokio = ["dep:tokio"]
+
+
 [dependencies]
 serde = { version = "1.0.228", features = ["derive"] }
+tokio = { version = "1.51.1", optional = true, features = ["net", "sync"] }
 uuid = { version = "1.23.0", features = ["v4", "serde"] }
